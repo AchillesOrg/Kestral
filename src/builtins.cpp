@@ -4,13 +4,20 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <random>
+#include <regex>
 #include <sstream>
+#include <thread>
+#ifndef _WIN32
+#include <sys/wait.h>
+#endif
 
 namespace kestral {
 
@@ -78,6 +85,211 @@ std::string trim_ascii(const std::string& s) {
     while (i < j && std::isspace(static_cast<unsigned char>(s[i]))) i++;
     while (j > i && std::isspace(static_cast<unsigned char>(s[j - 1]))) j--;
     return s.substr(i, j - i);
+}
+
+/* ---- Pure C++20 JSON parser & serializer ---- */
+class JsonParser {
+public:
+    explicit JsonParser(const std::string& src, int line, int col)
+        : s_(src), ln_(line), cl_(col) {}
+
+    Value parse_root() {
+        skip_ws();
+        Value v = parse_val(0);
+        skip_ws();
+        if (p_ != s_.size()) throw KestralError("Unexpected trailing characters in JSON.", ln_, cl_);
+        return v;
+    }
+
+private:
+    const std::string& s_;
+    std::size_t p_ = 0;
+    int ln_, cl_;
+
+    void skip_ws() {
+        while (p_ < s_.size() && (s_[p_] == ' ' || s_[p_] == '\t' || s_[p_] == '\n' || s_[p_] == '\r')) p_++;
+    }
+
+    static void append_utf8(std::string& out, unsigned cp) {
+        if (cp <= 0x7F) out.push_back(static_cast<char>(cp));
+        else if (cp <= 0x7FF) {
+            out.push_back(static_cast<char>(0xC0 | ((cp >> 6) & 0x1F)));
+            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+        } else {
+            out.push_back(static_cast<char>(0xE0 | ((cp >> 12) & 0x0F)));
+            out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+        }
+    }
+
+    std::string parse_str() {
+        if (p_ >= s_.size() || s_[p_] != '"') throw KestralError("Expected JSON string.", ln_, cl_);
+        p_++;
+        std::string out;
+        while (p_ < s_.size()) {
+            char c = s_[p_++];
+            if (c == '"') return out;
+            if (c == '\\') {
+                if (p_ >= s_.size()) throw KestralError("Unterminated escape in JSON string.", ln_, cl_);
+                char e = s_[p_++];
+                if (e == '"') out += '"';
+                else if (e == '\\') out += '\\';
+                else if (e == '/') out += '/';
+                else if (e == 'b') out += '\b';
+                else if (e == 'f') out += '\f';
+                else if (e == 'n') out += '\n';
+                else if (e == 'r') out += '\r';
+                else if (e == 't') out += '\t';
+                else if (e == 'u') {
+                    if (p_ + 4 > s_.size()) throw KestralError("Invalid \\u escape in JSON.", ln_, cl_);
+                    unsigned cp = 0;
+                    for (int i = 0; i < 4; ++i) {
+                        char hc = s_[p_++];
+                        cp <<= 4;
+                        if (hc >= '0' && hc <= '9') cp |= static_cast<unsigned>(hc - '0');
+                        else if (hc >= 'a' && hc <= 'f') cp |= static_cast<unsigned>(hc - 'a' + 10);
+                        else if (hc >= 'A' && hc <= 'F') cp |= static_cast<unsigned>(hc - 'A' + 10);
+                        else throw KestralError("Invalid hex digit in \\u escape.", ln_, cl_);
+                    }
+                    append_utf8(out, cp);
+                } else {
+                    throw KestralError("Invalid escape in JSON string.", ln_, cl_);
+                }
+            } else {
+                out.push_back(c);
+            }
+        }
+        throw KestralError("Unterminated JSON string.", ln_, cl_);
+    }
+
+    Value parse_val(int depth) {
+        if (depth > 128) throw KestralError("JSON nested too deep.", ln_, cl_);
+        skip_ws();
+        if (p_ >= s_.size()) throw KestralError("Unexpected end of JSON.", ln_, cl_);
+        char c = s_[p_];
+        if (c == '"') return Value(parse_str());
+        if (c == 't' && s_.compare(p_, 4, "true") == 0) { p_ += 4; return Value(true); }
+        if (c == 'f' && s_.compare(p_, 5, "false") == 0) { p_ += 5; return Value(false); }
+        if (c == 'n' && s_.compare(p_, 4, "null") == 0) { p_ += 4; return Value(); }
+        if (c == '[') {
+            p_++;
+            skip_ws();
+            auto list = std::make_shared<ListObj>();
+            if (p_ < s_.size() && s_[p_] == ']') { p_++; return Value(list); }
+            for (;;) {
+                list->items.push_back(parse_val(depth + 1));
+                skip_ws();
+                if (p_ < s_.size() && s_[p_] == ',') { p_++; continue; }
+                if (p_ < s_.size() && s_[p_] == ']') { p_++; break; }
+                throw KestralError("Expected ',' or ']' in JSON array.", ln_, cl_);
+            }
+            return Value(list);
+        }
+        if (c == '{') {
+            p_++;
+            skip_ws();
+            auto mp = std::make_shared<MapObj>();
+            if (p_ < s_.size() && s_[p_] == '}') { p_++; return Value(mp); }
+            for (;;) {
+                skip_ws();
+                std::string k = parse_str();
+                skip_ws();
+                if (p_ >= s_.size() || s_[p_] != ':') throw KestralError("Expected ':' in JSON object.", ln_, cl_);
+                p_++;
+                mp->set(k, parse_val(depth + 1));
+                skip_ws();
+                if (p_ < s_.size() && s_[p_] == ',') { p_++; continue; }
+                if (p_ < s_.size() && s_[p_] == '}') { p_++; break; }
+                throw KestralError("Expected ',' or '}' in JSON object.", ln_, cl_);
+            }
+            return Value(mp);
+        }
+        if (c == '-' || (c >= '0' && c <= '9')) {
+            std::size_t start = p_;
+            if (s_[p_] == '-') p_++;
+            while (p_ < s_.size() && std::isdigit(static_cast<unsigned char>(s_[p_]))) p_++;
+            if (p_ < s_.size() && s_[p_] == '.') {
+                p_++;
+                while (p_ < s_.size() && std::isdigit(static_cast<unsigned char>(s_[p_]))) p_++;
+            }
+            if (p_ < s_.size() && (s_[p_] == 'e' || s_[p_] == 'E')) {
+                p_++;
+                if (p_ < s_.size() && (s_[p_] == '+' || s_[p_] == '-')) p_++;
+                while (p_ < s_.size() && std::isdigit(static_cast<unsigned char>(s_[p_]))) p_++;
+            }
+            std::string num_s = s_.substr(start, p_ - start);
+            char* endp = nullptr;
+            double v = std::strtod(num_s.c_str(), &endp);
+            if (endp == num_s.c_str() || *endp != '\0' || !std::isfinite(v)) {
+                throw KestralError("Invalid JSON number.", ln_, cl_);
+            }
+            return Value(v);
+        }
+        throw KestralError("Invalid token in JSON.", ln_, cl_);
+    }
+};
+
+std::string json_escape_str(const std::string& s) {
+    std::string out = "\"";
+    for (unsigned char c : s) {
+        if (c == '"') out += "\\\"";
+        else if (c == '\\') out += "\\\\";
+        else if (c == '\b') out += "\\b";
+        else if (c == '\f') out += "\\f";
+        else if (c == '\n') out += "\\n";
+        else if (c == '\r') out += "\\r";
+        else if (c == '\t') out += "\\t";
+        else if (c < 0x20) {
+            char buf[8];
+            std::snprintf(buf, sizeof(buf), "\\u%04x", c);
+            out += buf;
+        } else {
+            out.push_back(static_cast<char>(c));
+        }
+    }
+    out += '"';
+    return out;
+}
+
+std::string serialize_json(const Value& v, bool pretty, int indent, int line, int col) {
+    if (v.is_nothing()) return "null";
+    if (v.is_bool()) return v.as_bool() ? "true" : "false";
+    if (v.is_number()) {
+        if (!std::isfinite(v.as_number())) return "null";
+        return tidy_number(v.as_number());
+    }
+    if (v.is_text()) return json_escape_str(v.as_text());
+    std::string pad(static_cast<std::size_t>(indent * 2), ' ');
+    std::string child_pad(static_cast<std::size_t>((indent + 1) * 2), ' ');
+    if (v.is_list() || v.is_range()) {
+        std::vector<Value> items = v.is_list() ? v.as_list()->items : to_iterable_items("jsonStringify", v, line, col);
+        if (items.empty()) return "[]";
+        std::string out = pretty ? "[\n" : "[";
+        for (std::size_t i = 0; i < items.size(); ++i) {
+            if (i > 0) out += pretty ? ",\n" : ",";
+            if (pretty) out += child_pad;
+            out += serialize_json(items[i], pretty, indent + 1, line, col);
+        }
+        if (pretty) out += "\n" + pad;
+        out += "]";
+        return out;
+    }
+    if (v.is_map() || v.is_struct()) {
+        const auto& entries = v.is_map() ? v.as_map()->entries : v.as_struct()->fields->entries;
+        if (entries.empty()) return "{}";
+        std::string out = pretty ? "{\n" : "{";
+        for (std::size_t i = 0; i < entries.size(); ++i) {
+            if (i > 0) out += pretty ? ",\n" : ",";
+            if (pretty) out += child_pad;
+            out += json_escape_str(entries[i].first);
+            out += pretty ? ": " : ":";
+            out += serialize_json(entries[i].second, pretty, indent + 1, line, col);
+        }
+        if (pretty) out += "\n" + pad;
+        out += "}";
+        return out;
+    }
+    throw KestralError("Cannot turn " + type_name(v) + " into JSON.", line, col);
 }
 
 } // namespace
@@ -259,6 +471,7 @@ void register_builtins(Interp& interp) {
         if (a[0].is_list()) return Value(static_cast<long long>(a[0].as_list()->items.size()));
         if (a[0].is_text()) return Value(static_cast<long long>(a[0].as_text().size()));
         if (a[0].is_map()) return Value(static_cast<long long>(a[0].as_map()->entries.size()));
+        if (a[0].is_struct()) return Value(static_cast<long long>(a[0].as_struct()->fields->entries.size()));
         if (a[0].is_range()) return Value(a[0].as_range().size());
         throw KestralError("len() does not work on " + type_name(a[0]) + ".", line, col);
     });
@@ -389,25 +602,28 @@ void register_builtins(Interp& interp) {
 
     add("keys", [](Interp&, const std::vector<Value>& a, int line, int col) -> Value {
         need_args("keys", a, 1, 1, line, col);
-        if (!a[0].is_map()) throw KestralError("keys() expects a map.", line, col);
+        if (!a[0].is_map() && !a[0].is_struct()) throw KestralError("keys() expects a map or struct.", line, col);
+        const auto& entries = a[0].is_map() ? a[0].as_map()->entries : a[0].as_struct()->fields->entries;
         auto out = std::make_shared<ListObj>();
-        for (const auto& kv : a[0].as_map()->entries) out->items.emplace_back(kv.first);
+        for (const auto& kv : entries) out->items.emplace_back(kv.first);
         return Value(out);
     });
 
     add("values", [](Interp&, const std::vector<Value>& a, int line, int col) -> Value {
         need_args("values", a, 1, 1, line, col);
-        if (!a[0].is_map()) throw KestralError("values() expects a map.", line, col);
+        if (!a[0].is_map() && !a[0].is_struct()) throw KestralError("values() expects a map or struct.", line, col);
+        const auto& entries = a[0].is_map() ? a[0].as_map()->entries : a[0].as_struct()->fields->entries;
         auto out = std::make_shared<ListObj>();
-        for (const auto& kv : a[0].as_map()->entries) out->items.push_back(kv.second);
+        for (const auto& kv : entries) out->items.push_back(kv.second);
         return Value(out);
     });
 
     add("entries", [](Interp&, const std::vector<Value>& a, int line, int col) -> Value {
         need_args("entries", a, 1, 1, line, col);
-        if (!a[0].is_map()) throw KestralError("entries() expects a map.", line, col);
+        if (!a[0].is_map() && !a[0].is_struct()) throw KestralError("entries() expects a map or struct.", line, col);
+        const auto& entries = a[0].is_map() ? a[0].as_map()->entries : a[0].as_struct()->fields->entries;
         auto out = std::make_shared<ListObj>();
-        for (const auto& kv : a[0].as_map()->entries) {
+        for (const auto& kv : entries) {
             auto pair = std::make_shared<ListObj>();
             pair->items.emplace_back(kv.first);
             pair->items.push_back(kv.second);
@@ -724,6 +940,355 @@ void register_builtins(Interp& interp) {
         need_args("clear", a, 0, 0, line, col);
         std::cout << "\x1b[2J\x1b[H" << std::flush;
         return Value();
+    });
+
+    /* ---- Result / Safe Calling ---- */
+    add("Ok", [](Interp&, const std::vector<Value>& a, int line, int col) -> Value {
+        need_args("Ok", a, 1, 1, line, col);
+        return Value(std::make_shared<EnumValueObj>(EnumValueObj{"Result", "Ok", {a[0]}}));
+    });
+    add("Err", [](Interp&, const std::vector<Value>& a, int line, int col) -> Value {
+        need_args("Err", a, 1, 1, line, col);
+        return Value(std::make_shared<EnumValueObj>(EnumValueObj{"Result", "Err", {a[0]}}));
+    });
+    add("isOk", [](Interp&, const std::vector<Value>& a, int line, int col) -> Value {
+        need_args("isOk", a, 1, 1, line, col);
+        return Value(a[0].is_enum() && a[0].as_enum()->enum_name == "Result" && a[0].as_enum()->variant == "Ok");
+    });
+    add("isErr", [](Interp&, const std::vector<Value>& a, int line, int col) -> Value {
+        need_args("isErr", a, 1, 1, line, col);
+        return Value(a[0].is_enum() && a[0].as_enum()->enum_name == "Result" && a[0].as_enum()->variant == "Err");
+    });
+    add("unwrap", [](Interp&, const std::vector<Value>& a, int line, int col) -> Value {
+        need_args("unwrap", a, 1, 1, line, col);
+        if (a[0].is_enum() && a[0].as_enum()->enum_name == "Result") {
+            const auto& ev = a[0].as_enum();
+            if (ev->variant == "Ok") return ev->fields.empty() ? Value() : ev->fields[0];
+            Value err_v = ev->fields.empty() ? Value(std::string("Err")) : ev->fields[0];
+            throw KestralError("unwrap() called on Err(" + format_value(err_v, true) + ").", line, col);
+        }
+        if (a[0].is_nothing()) throw KestralError("unwrap() called on nothing.", line, col);
+        return a[0];
+    });
+    add("unwrapOr", [](Interp&, const std::vector<Value>& a, int line, int col) -> Value {
+        need_args("unwrapOr", a, 2, 2, line, col);
+        if (a[0].is_enum() && a[0].as_enum()->enum_name == "Result") {
+            const auto& ev = a[0].as_enum();
+            if (ev->variant == "Ok") return ev->fields.empty() ? Value() : ev->fields[0];
+            return a[1];
+        }
+        if (a[0].is_nothing()) return a[1];
+        return a[0];
+    });
+    add("tryCall", [](Interp& ip, const std::vector<Value>& a, int line, int col) -> Value {
+        need_args("tryCall", a, 1, 1, line, col);
+        try {
+            Value res = ip.call_value(a[0], {}, line, col);
+            return Value(std::make_shared<EnumValueObj>(EnumValueObj{"Result", "Ok", {res}}));
+        } catch (const KestralError& err) {
+            if (err.fatal) throw;
+            return Value(std::make_shared<EnumValueObj>(EnumValueObj{"Result", "Err", {Value(std::string(err.what()))}}));
+        }
+    });
+
+    /* ---- JSON ---- */
+    add("jsonParse", [](Interp&, const std::vector<Value>& a, int line, int col) -> Value {
+        need_args("jsonParse", a, 1, 1, line, col);
+        return JsonParser(need_text("jsonParse", a[0], line, col), line, col).parse_root();
+    });
+    add("jsonStringify", [](Interp&, const std::vector<Value>& a, int line, int col) -> Value {
+        need_args("jsonStringify", a, 1, 2, line, col);
+        bool pretty = (a.size() == 2) && is_truthy(a[1]);
+        return Value(serialize_json(a[0], pretty, 0, line, col));
+    });
+
+    /* ---- Pythonic Collections ---- */
+    add("zip", [](Interp&, const std::vector<Value>& a, int line, int col) -> Value {
+        need_args("zip", a, 2, 2, line, col);
+        auto xs = to_iterable_items("zip", a[0], line, col);
+        auto ys = to_iterable_items("zip", a[1], line, col);
+        std::size_t n = std::min(xs.size(), ys.size());
+        auto out = std::make_shared<ListObj>();
+        out->items.reserve(n);
+        for (std::size_t i = 0; i < n; ++i) {
+            auto pair = std::make_shared<ListObj>();
+            pair->items.push_back(xs[i]);
+            pair->items.push_back(ys[i]);
+            out->items.emplace_back(std::move(pair));
+        }
+        return Value(out);
+    });
+    add("enumerate", [](Interp&, const std::vector<Value>& a, int line, int col) -> Value {
+        need_args("enumerate", a, 1, 2, line, col);
+        auto xs = to_iterable_items("enumerate", a[0], line, col);
+        long long start_i = 0;
+        if (a.size() == 2) {
+            double d = need_num("enumerate", a[1], line, col);
+            if (!is_whole_number(d)) throw KestralError("enumerate() start must be a whole number.", line, col);
+            start_i = static_cast<long long>(d);
+        }
+        auto out = std::make_shared<ListObj>();
+        out->items.reserve(xs.size());
+        for (std::size_t i = 0; i < xs.size(); ++i) {
+            auto pair = std::make_shared<ListObj>();
+            pair->items.emplace_back(start_i + static_cast<long long>(i));
+            pair->items.push_back(xs[i]);
+            out->items.emplace_back(std::move(pair));
+        }
+        return Value(out);
+    });
+    add("flatten", [](Interp&, const std::vector<Value>& a, int line, int col) -> Value {
+        need_args("flatten", a, 1, 1, line, col);
+        auto xs = to_iterable_items("flatten", a[0], line, col);
+        auto out = std::make_shared<ListObj>();
+        for (const auto& item : xs) {
+            if (item.is_list()) {
+                out->items.insert(out->items.end(), item.as_list()->items.begin(), item.as_list()->items.end());
+            } else if (item.is_range()) {
+                auto ri = to_iterable_items("flatten", item, line, col);
+                out->items.insert(out->items.end(), ri.begin(), ri.end());
+            } else {
+                out->items.push_back(item);
+            }
+        }
+        return Value(out);
+    });
+    add("chunk", [](Interp&, const std::vector<Value>& a, int line, int col) -> Value {
+        need_args("chunk", a, 2, 2, line, col);
+        auto xs = to_iterable_items("chunk", a[0], line, col);
+        double sd = need_num("chunk", a[1], line, col);
+        if (!is_whole_number(sd) || sd < 1) throw KestralError("chunk() size must be a positive whole number.", line, col);
+        std::size_t sz = static_cast<std::size_t>(sd);
+        auto out = std::make_shared<ListObj>();
+        for (std::size_t i = 0; i < xs.size(); i += sz) {
+            auto grp = std::make_shared<ListObj>();
+            std::size_t stop = std::min(xs.size(), i + sz);
+            grp->items.insert(grp->items.end(), xs.begin() + static_cast<std::ptrdiff_t>(i),
+                              xs.begin() + static_cast<std::ptrdiff_t>(stop));
+            out->items.emplace_back(std::move(grp));
+        }
+        return Value(out);
+    });
+    add("range", [](Interp&, const std::vector<Value>& a, int line, int col) -> Value {
+        need_args("range", a, 1, 3, line, col);
+        long long start = 0, end = 0, step = 1;
+        auto as_int = [&](const Value& v) -> long long {
+            double d = need_num("range", v, line, col);
+            if (!is_whole_number(d)) throw KestralError("range() numbers must be whole numbers.", line, col);
+            return static_cast<long long>(d);
+        };
+        if (a.size() == 1) {
+            end = as_int(a[0]);
+        } else {
+            start = as_int(a[0]);
+            end = as_int(a[1]);
+            if (a.size() == 3) step = as_int(a[2]);
+        }
+        if (step == 0) throw KestralError("range() step cannot be zero.", line, col);
+        auto out = std::make_shared<ListObj>();
+        if (step > 0) {
+            for (long long v = start; v < end && out->items.size() < 1000000; v += step) out->items.emplace_back(v);
+        } else {
+            for (long long v = start; v > end && out->items.size() < 1000000; v += step) out->items.emplace_back(v);
+        }
+        return Value(out);
+    });
+    add("flatMap", [](Interp& ip, const std::vector<Value>& a, int line, int col) -> Value {
+        need_args("flatMap", a, 2, 2, line, col);
+        auto xs = to_iterable_items("flatMap", a[0], line, col);
+        auto out = std::make_shared<ListObj>();
+        for (const auto& x : xs) {
+            Value res = ip.call_value(a[1], {x}, line, col);
+            if (res.is_list()) {
+                out->items.insert(out->items.end(), res.as_list()->items.begin(), res.as_list()->items.end());
+            } else if (!res.is_nothing()) {
+                out->items.push_back(std::move(res));
+            }
+        }
+        return Value(out);
+    });
+    add("groupBy", [](Interp& ip, const std::vector<Value>& a, int line, int col) -> Value {
+        need_args("groupBy", a, 2, 2, line, col);
+        auto xs = to_iterable_items("groupBy", a[0], line, col);
+        auto out = std::make_shared<MapObj>();
+        for (const auto& x : xs) {
+            Value kv = ip.call_value(a[1], {x}, line, col);
+            std::string key = map_key_from_value(kv, line, col);
+            if (!out->has(key)) out->set(key, Value(std::make_shared<ListObj>()));
+            out->get(key).as_list()->items.push_back(x);
+        }
+        return Value(out);
+    });
+    add("merge", [](Interp&, const std::vector<Value>& a, int line, int col) -> Value {
+        need_args("merge", a, 2, 9999, line, col);
+        auto out = std::make_shared<MapObj>();
+        for (const auto& m : a) {
+            if (!m.is_map() && !m.is_struct()) {
+                throw KestralError("merge() expects maps or structs.", line, col);
+            }
+            const auto& entries = m.is_map() ? m.as_map()->entries : m.as_struct()->fields->entries;
+            for (const auto& kv : entries) out->set(kv.first, kv.second);
+        }
+        return Value(out);
+    });
+
+    /* ---- Regex & Text Extras ---- */
+    add("regexMatch", [](Interp&, const std::vector<Value>& a, int line, int col) -> Value {
+        need_args("regexMatch", a, 2, 2, line, col);
+        const std::string& text = need_text("regexMatch", a[0], line, col);
+        const std::string& pat = need_text("regexMatch", a[1], line, col);
+        try {
+            return Value(std::regex_search(text, std::regex(pat)));
+        } catch (const std::regex_error& e) {
+            throw KestralError(std::string("Invalid regex pattern: ") + e.what(), line, col);
+        }
+    });
+    add("regexFindAll", [](Interp&, const std::vector<Value>& a, int line, int col) -> Value {
+        need_args("regexFindAll", a, 2, 2, line, col);
+        const std::string& text = need_text("regexFindAll", a[0], line, col);
+        const std::string& pat = need_text("regexFindAll", a[1], line, col);
+        try {
+            std::regex rx(pat);
+            auto out = std::make_shared<ListObj>();
+            std::sregex_iterator it(text.begin(), text.end(), rx), end;
+            for (; it != end; ++it) out->items.emplace_back(it->str());
+            return Value(out);
+        } catch (const std::regex_error& e) {
+            throw KestralError(std::string("Invalid regex pattern: ") + e.what(), line, col);
+        }
+    });
+    add("regexReplace", [](Interp&, const std::vector<Value>& a, int line, int col) -> Value {
+        need_args("regexReplace", a, 3, 3, line, col);
+        const std::string& text = need_text("regexReplace", a[0], line, col);
+        const std::string& pat = need_text("regexReplace", a[1], line, col);
+        const std::string& repl = need_text("regexReplace", a[2], line, col);
+        try {
+            return Value(std::regex_replace(text, std::regex(pat), repl));
+        } catch (const std::regex_error& e) {
+            throw KestralError(std::string("Invalid regex pattern: ") + e.what(), line, col);
+        }
+    });
+    add("padLeft", [](Interp&, const std::vector<Value>& a, int line, int col) -> Value {
+        need_args("padLeft", a, 2, 3, line, col);
+        std::string s = need_text("padLeft", a[0], line, col);
+        double w_d = need_num("padLeft", a[1], line, col);
+        std::string ch = (a.size() == 3) ? need_text("padLeft", a[2], line, col) : " ";
+        if (ch.empty()) ch = " ";
+        std::size_t w = (w_d > 0) ? static_cast<std::size_t>(w_d) : 0;
+        while (s.size() < w) s = ch[0] + s;
+        return Value(s);
+    });
+    add("padRight", [](Interp&, const std::vector<Value>& a, int line, int col) -> Value {
+        need_args("padRight", a, 2, 3, line, col);
+        std::string s = need_text("padRight", a[0], line, col);
+        double w_d = need_num("padRight", a[1], line, col);
+        std::string ch = (a.size() == 3) ? need_text("padRight", a[2], line, col) : " ";
+        if (ch.empty()) ch = " ";
+        std::size_t w = (w_d > 0) ? static_cast<std::size_t>(w_d) : 0;
+        while (s.size() < w) s.push_back(ch[0]);
+        return Value(s);
+    });
+    add("lines", [](Interp&, const std::vector<Value>& a, int line, int col) -> Value {
+        need_args("lines", a, 1, 1, line, col);
+        const std::string& s = need_text("lines", a[0], line, col);
+        auto out = std::make_shared<ListObj>();
+        std::istringstream iss(s);
+        std::string ln;
+        while (std::getline(iss, ln)) {
+            if (!ln.empty() && ln.back() == '\r') ln.pop_back();
+            out->items.emplace_back(ln);
+        }
+        return Value(out);
+    });
+    add("chars", [](Interp&, const std::vector<Value>& a, int line, int col) -> Value {
+        need_args("chars", a, 1, 1, line, col);
+        const std::string& s = need_text("chars", a[0], line, col);
+        auto out = std::make_shared<ListObj>();
+        out->items.reserve(s.size());
+        for (char c : s) out->items.emplace_back(std::string(1, c));
+        return Value(out);
+    });
+
+    /* ---- System, Time & Filesystem ---- */
+    add("now", [](Interp&, const std::vector<Value>& a, int line, int col) -> Value {
+        need_args("now", a, 0, 0, line, col);
+        auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                      std::chrono::system_clock::now().time_since_epoch())
+                      .count();
+        return Value(static_cast<double>(ms) / 1000.0);
+    });
+    add("sleep", [](Interp&, const std::vector<Value>& a, int line, int col) -> Value {
+        need_args("sleep", a, 1, 1, line, col);
+        double ms = need_num("sleep", a[0], line, col);
+        if (ms < 0) ms = 0;
+        std::this_thread::sleep_for(std::chrono::milliseconds(static_cast<long long>(ms)));
+        return Value();
+    });
+    add("cwd", [](Interp&, const std::vector<Value>& a, int line, int col) -> Value {
+        need_args("cwd", a, 0, 0, line, col);
+        return Value(std::filesystem::current_path().string());
+    });
+    add("listDir", [](Interp&, const std::vector<Value>& a, int line, int col) -> Value {
+        need_args("listDir", a, 0, 1, line, col);
+        std::string dir = a.empty() ? "." : need_text("listDir", a[0], line, col);
+        std::error_code ec;
+        if (!std::filesystem::exists(dir, ec) || !std::filesystem::is_directory(dir, ec)) {
+            throw KestralError("Directory not found: \"" + dir + "\".", line, col);
+        }
+        std::vector<std::string> names;
+        for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
+            names.push_back(entry.path().filename().string());
+        }
+        std::sort(names.begin(), names.end());
+        auto out = std::make_shared<ListObj>();
+        for (auto& nm : names) out->items.emplace_back(std::move(nm));
+        return Value(out);
+    });
+    add("mkdir", [](Interp&, const std::vector<Value>& a, int line, int col) -> Value {
+        need_args("mkdir", a, 1, 1, line, col);
+        std::string dir = need_text("mkdir", a[0], line, col);
+        std::error_code ec;
+        std::filesystem::create_directories(dir, ec);
+        if (ec) throw KestralError("Could not create folder \"" + dir + "\".", line, col);
+        return Value(true);
+    });
+    add("removeFile", [](Interp&, const std::vector<Value>& a, int line, int col) -> Value {
+        need_args("removeFile", a, 1, 1, line, col);
+        std::string p = need_text("removeFile", a[0], line, col);
+        std::error_code ec;
+        bool ok = std::filesystem::remove_all(p, ec) > 0 && !ec;
+        return Value(ok);
+    });
+    add("shell", [](Interp&, const std::vector<Value>& a, int line, int col) -> Value {
+        need_args("shell", a, 1, 1, line, col);
+        const std::string& cmd = need_text("shell", a[0], line, col);
+#ifdef _WIN32
+        FILE* pipe = _popen(cmd.c_str(), "r");
+#else
+        FILE* pipe = popen(cmd.c_str(), "r");
+#endif
+        if (!pipe) throw KestralError("Could not run shell command.", line, col);
+        std::string out;
+        char buf[512];
+        while (std::fgets(buf, sizeof(buf), pipe) != nullptr) out += buf;
+#ifdef _WIN32
+        int code = _pclose(pipe);
+#else
+        int raw_st = pclose(pipe);
+        int code = WIFEXITED(raw_st) ? WEXITSTATUS(raw_st) : raw_st;
+#endif
+        while (!out.empty() && (out.back() == '\n' || out.back() == '\r')) out.pop_back();
+        auto mp = std::make_shared<MapObj>();
+        mp->set("ok", Value(code == 0));
+        mp->set("code", Value(static_cast<long long>(code)));
+        mp->set("out", Value(out));
+        return Value(mp);
+    });
+    add("exit", [](Interp&, const std::vector<Value>& a, int line, int col) -> Value {
+        need_args("exit", a, 0, 1, line, col);
+        int code = 0;
+        if (!a.empty()) code = static_cast<int>(need_num("exit", a[0], line, col));
+        std::exit(code);
     });
 }
 

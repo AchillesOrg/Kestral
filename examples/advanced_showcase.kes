@@ -1,0 +1,43 @@
+// Kestral v3.0 showcase: Pythonic ergonomics + Rust safety + Lua simplicity
+const TAG = "v3"
+
+struct Vec2 {
+  x = 0
+  y = 0
+  fn add(self, other) => Vec2(self.x + other.x, self.y + other.y)
+}
+
+impl Vec2 {
+  fn label(self) => "({self.x}, {self.y})"
+}
+
+enum Status {
+  Active(code),
+  Idle
+}
+
+fn divide(a, b) => if b == 0 { Err("divide by zero") } else { Ok(a / b) }
+
+fn compute(n) {
+  defer say "cleanup({n})"
+  let q = divide(100, n)?
+  give Ok(q * 2)
+}
+
+let p = Vec2(10, 20).add(Vec2({x: 5}))
+let [head, ...tail] = [n * n for n in 1..6 if n % 2 == 1]
+let scores = {ada: 100, grace: 95}
+let updated = {...scores, linus: 90}
+
+say TAG, p.label(), head, tail, updated["linus"]
+say "hello"[::-1], (1..6)[::2], 25 in tail
+say match compute(4) {
+  Ok(val) if val > 10 => "big:{val}"
+  Err(msg) => "err:{msg}"
+  _ => "other"
+}
+say match Status.Active(200) {
+  Status.Active(c) => "http:{c}"
+  Status.Idle => "idle"
+}
+say jsonStringify({ok: true, items: [1, 2]})

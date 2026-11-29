@@ -221,6 +221,30 @@ int main() {
     test_err("err misspelled let", "lte x = 5", "Did you mean \"let\"");
     test_out("no false hint", "let sya = 1\nsya\nsay \"ok\"", "ok");
 
+    /* ---- Kestral v3.0 Advanced Language & Stdlib Tests ---- */
+    test_out("const ok", "const PI = 3.14\nsay PI", "3.14");
+    test_err("const immutable", "const PI = 3.14\nPI = 4", "Cannot change constant \"PI\"");
+    test_err("const compound immutable", "const X = 1\nX += 2", "Cannot change constant \"X\"");
+    test_out("list destructure + rest", "let [a, b, ...rest] = [10, 20, 30, 40]\nsay a, b, rest", "10 20 [30, 40]");
+    test_out("map destructure alias defaults", "let {name, port: p = 8080} = {name: \"api\"}\nsay name, p", "api 8080");
+    test_out("for destructure list & entries", "let pairs = [[1, \"a\"], [2, \"b\"]]\nfor [k, v] in pairs { say \"{k}={v}\" }", "1=a\n2=b");
+    test_out("variadic rest param & call spread", "fn sumAll(head, ...tail) => head + sum(tail)\nlet xs = [2, 3, 4]\nsay sumAll(1, ...xs)", "10");
+    test_out("list and map spread & shorthand", "let a = [2, 3]\nlet b = [1, ...a, 4]\nlet x = 10\nlet m1 = {x, y: 20}\nlet m2 = {...m1, y: 99, z: 30}\nsay b, m2.x, m2.y, m2.z", "[1, 2, 3, 4] 10 99 30");
+    test_out("pythonic slicing", "let s = \"abcdef\"\nlet xs = [0, 1, 2, 3, 4, 5]\nsay s[1:4], s[:2], s[-2:], s[::-1], xs[::2], (1..5)[::-1]", "bcd ab ef fedcba [0, 2, 4] [5, 4, 3, 2, 1]");
+    test_err("slice zero step err", "say [1, 2][::0]", "Slice step cannot be zero");
+    test_out("list and map comprehensions", "let sq = [x * x for x in 1..5 if x % 2 == 1]\nlet mp = {k: v * 10 for k, v in {a: 1, b: 2, c: 0} if v > 0}\nsay sq, mp", "[1, 9, 25] {a: 10, b: 20}");
+    test_out("in and not in", "say \"es\" in \"kestral\", 3 in [1, 2, 3], \"z\" not in {a: 1}, 5 in 1..10, 11 in 1..10", "true true true true false");
+    test_out("optional chaining", "let a = nothing\nlet b = {user: {name: \"Ada\"}}\nsay a?.user?.name, a?.foo(), b?.user?.name", "nothing nothing Ada");
+    test_out("struct impl & methods", "struct Vec { x = 0, y = 0, fn mag2(self) => self.x**2 + self.y**2 }\nimpl Vec { fn add(self, o) => Vec(self.x + o.x, self.y + o.y) }\nlet v = Vec(3, 4).add(Vec({y: 1}))\nsay v.x, v.y, Vec(3, 4).mag2(), keys(v), len(v)", "3 5 25 [\"x\", \"y\"] 2");
+    test_out("enum & pattern matching", "enum Shape { Circle(r), Rect(w, h), Dot }\nfn area(s) => match s {\n  Shape.Circle(r) => 3 * r * r\n  Shape.Rect(w, h) => w * h\n  Shape.Dot => 0\n}\nsay area(Shape.Circle(2)), area(Shape.Rect(4, 5)), area(Shape.Dot)", "12 20 0");
+    test_out("match guards, list & map pats", "fn classify(v) => match v {\n  [h, ...t] if len(t) > 1 => \"long:{h}:{len(t)}\"\n  [a, b] => \"pair:{a + b}\"\n  {kind: \"ok\", val} => \"map:{val}\"\n  n if n < 0 => \"neg\"\n  _ => \"other\"\n}\nsay classify([1, 2, 3]), classify([4, 5]), classify({kind: \"ok\", val: 9}), classify(-3), classify(7)", "long:1:2 pair:9 map:9 neg other");
+    test_out("Result Ok Err & ? propagation", "fn half(n) => if n % 2 != 0 { Err(\"odd\") } else { Ok(n / 2) }\nfn quad(n) {\n  let h = half(n)?\n  give half(h)\n}\nsay isOk(Ok(1)), isErr(Err(\"x\")), unwrap(quad(8)), unwrapOr(quad(6), -1)\nsay match tryCall(fn() => 1 / 0) {\n  Err(e) => \"caught\"\n  _ => \"ok\"\n}", "true true 2 -1\ncaught");
+    test_out("defer LIFO on give and catch", "fn trace() {\n  defer say \"first\"\n  defer say \"second\"\n  say \"body\"\n  give 42\n}\nsay trace()\ntry {\n  defer say \"finally\"\n  fail \"boom\"\n} catch e {\n  say \"err:{e}\"\n}", "body\nsecond\nfirst\n42\nfinally\nerr:boom");
+    test_out("jsonParse and jsonStringify", "let parsed = jsonParse(\"\\{\\\"n\\\": 42, \\\"xs\\\": [true, null, \\\"hi\\\"]\\}\")\nsay parsed.n, parsed.xs[1], jsonStringify({a: 1, b: [2, 3]})", "42 nothing {\"a\":1,\"b\":[2,3]}");
+    test_out("pythonic collections builtins", "say zip([1, 2], [\"a\", \"b\", \"c\"]), enumerate([\"x\", \"y\"], 1)\nsay flatten([[1, 2], 3..4]), chunk([1, 2, 3, 4, 5], 2), range(1, 6, 2)\nsay flatMap([1, 2], fn(x) => [x, x * 10]), groupBy([\"ant\", \"bat\", \"ax\"], fn(w) => w[0]), merge({a: 1}, {a: 2, b: 3})", "[[1, \"a\"], [2, \"b\"]] [[1, \"x\"], [2, \"y\"]]\n[1, 2, 3, 4] [[1, 2], [3, 4], [5]] [1, 3, 5]\n[1, 10, 2, 20] {a: [\"ant\", \"ax\"], b: [\"bat\"]} {a: 2, b: 3}");
+    test_out("regex & text builtins", "say regexMatch(\"id-42\", \"[0-9]+\"), regexFindAll(\"a1 b22 c3\", \"[0-9]+\"), regexReplace(\"hi 123\", \"[0-9]+\", \"NUM\")\nsay padLeft(\"7\", 3, \"0\"), padRight(\"hi\", 4, \".\"), lines(\"a\\nb\\r\\nc\"), chars(\"ok\")", "true [\"1\", \"22\", \"3\"] hi NUM\n007 hi.. [\"a\", \"b\", \"c\"] [\"o\", \"k\"]");
+    test_out("system builtins now & fs & shell", "let t = now()\nassert(t > 1000000 and len(cwd()) > 0)\nlet tmp = mkdir(\"build\")\nlet sh = shell(\"echo kestral3\")\nsay type(t), tmp, sh.ok, sh.out, len(listDir(\".\")) > 0", "number true true kestral3 true");
+
     /* ---- Examples Golden Tests ---- */
     fs::path ex_dir = fs::path("examples");
     for (const auto& entry : fs::directory_iterator(ex_dir)) {

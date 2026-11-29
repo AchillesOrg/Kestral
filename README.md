@@ -6,18 +6,28 @@
 
 <p align="center">
   A fast, minimal, general-purpose CLI programming language implemented in zero-dependency C++20 (<code>.kes</code>).<br/>
-  Includes the built-in <strong><code>nana</code></strong> TUI editor and <strong><code>kestral learn</code></strong> interactive terminal course.
+  <strong>Pythonic</strong> ergonomics · <strong>Rust-grade</strong> structs/enums/<code>Result?</code> · <strong>Lua-simple</strong> keywords & syntax · compiles standalone binaries with <code>kestral build</code>.
 </p>
 
 ```kes
-fn greet(name = "friend") => "Hello, {name}!"
+const GREETING = "Hello"
 
-for person in ["Ada", "Grace", "Linus"] {
-  say greet(person)
+struct User {
+  name, role = "builder"
+  fn card(self) => "{GREETING}, {self.name} ({self.role})!"
 }
+
+fn checkUser(u) {
+  defer say "done"
+  let name = u?.name ?? "friend"
+  give Ok(User(name).card())
+}
+
+let nums = [n * n for n in 1..5 if n % 2 == 1]
+say nums[::-1], unwrap(checkUser({name: "Ada"}))
 ```
 
-> **Note:** Looking for the browser-based Web Studio? It lives separately at **[AchillesOrg/Kestral-Studio](https://github.com/AchillesOrg/Kestral-Studio)**. This repository focuses purely on the native `kestral` CLI runtime, compiler-grade test suite, `nana` TUI editor, and interactive CLI curriculum.
+> **Note:** Looking for the legacy pure-JS runtime? It lives archived in `kestral-js`. For the browser studio, see **[AchillesOrg/Kestral-Studio](https://github.com/AchillesOrg/Kestral-Studio)**. This repository hosts the native C++20 `kestral` v3.0 runtime, standalone binary compiler, `nana` TUI editor, and interactive CLI curriculum.
 
 ## Install
 

@@ -57,15 +57,14 @@ const char* CHEAT_SHEET =
     "Kestral Quick Reference (.kes)\n"
     "──────────────────────────────\n"
     "Output       say \"Hi {name}\", 42\n"
-    "Bindings     let x = 10   |   x += 5   |   // comment\n"
-    "Functions    fn add(a, b = 1) => a + b\n"
-    "             fn greet(who) { give \"Hi {who}\" }\n"
-    "Pipes & Ops  \"hi\" |> upper |> box   |   a ?? b   |   1..5\n"
-    "Match        match n { 0 => \"zero\"  1..5 => \"few\"  else => \"many\" }\n"
-    "Loops        loop 3 times { ... }   |   for x in xs { ... }\n"
-    "             while cond { ... }     |   stop / skip\n"
-    "Errors       try { fail \"oops\" } catch e { say e }\n"
-    "CLI/TUI      args()  env(\"HOME\")  readFile(p)  writeFile(p, s)  box(s)  color(s, c)\n"
+    "Bindings     let x = 10   |   const PI = 3.14   |   let [a, ...rest] = xs\n"
+    "Structs      struct Point { x = 0, y = 0, fn move(self, dx, dy) => Point(self.x+dx, self.y+dy) }\n"
+    "Enums/Res    enum Color { Red, Rgb(r, g, b) }   |   Ok(v) / Err(e) / expr?\n"
+    "Pythonic     xs[1:4]  xs[::-1]  [n*2 for n in 1..5 if n%2==0]  {...a, b}  x in xs\n"
+    "Functions    fn add(a, ...rest) => ...   |   \"hi\" |> upper   |   defer cleanup()\n"
+    "Match        match v { Ok(x) => x  [a, b] => a+b  n if n>5 => \"hi\"  _ => 0 }\n"
+    "Loops/Errs   for [k, v] in entries(m) { ... }   |   try { fail \"x\" } catch e { ... }\n"
+    "Stdlib       jsonParse/Stringify  regexMatch/FindAll  zip  enumerate  shell  listDir\n"
     "\n"
     "nana Shortcuts\n"
     "──────────────\n"
@@ -80,9 +79,10 @@ void on_sigwinch(int) { g_sigwinch = 1; }
 
 const std::unordered_set<std::string>& hl_keywords() {
     static const std::unordered_set<std::string> s = {
-        "let", "fn", "if", "else", "while", "for", "in", "loop", "times",
-        "stop", "skip", "give", "try", "catch", "fail", "match", "and",
-        "or", "not", "true", "false", "nothing", "say", "use"
+        "let", "const", "fn", "struct", "impl", "enum", "defer",
+        "if", "else", "while", "for", "in", "loop", "times",
+        "stop", "skip", "give", "try", "catch", "fail", "match",
+        "and", "or", "not", "true", "false", "nothing", "say", "use"
     };
     return s;
 }
@@ -95,7 +95,12 @@ const std::unordered_set<std::string>& hl_builtins() {
         "keys", "values", "entries", "contains", "find",
         "map", "filter", "reduce", "any", "all",
         "upper", "lower", "trim", "split", "join", "replace", "startsWith", "endsWith", "repeat",
-        "assert", "args", "env", "fileExists", "readFile", "writeFile", "box", "color", "clear"
+        "assert", "args", "env", "fileExists", "readFile", "writeFile", "box", "color", "clear",
+        "Ok", "Err", "isOk", "isErr", "unwrap", "unwrapOr", "tryCall",
+        "jsonParse", "jsonStringify",
+        "zip", "enumerate", "flatten", "chunk", "range", "flatMap", "groupBy", "merge",
+        "regexMatch", "regexFindAll", "regexReplace", "padLeft", "padRight", "lines", "chars",
+        "now", "sleep", "cwd", "listDir", "mkdir", "removeFile", "shell", "exit"
     };
     return s;
 }
@@ -689,6 +694,24 @@ const std::vector<NanaTemplate>& nana_templates() {
             "}\n"
             "let ps = filter(1..40, isPrime)\n"
             "say join(ps, \" \")\n"
+        },
+        {
+            "advanced",
+            "Advanced v3.0 Showcase",
+            "Structs, enums, Result/?.?, comprehensions, slicing & defer",
+            "advanced.kes",
+            "struct Point { x = 0, y = 0 }\n"
+            "impl Point {\n"
+            "  fn move(self, dx, dy) => Point(self.x + dx, self.y + dy)\n"
+            "}\n"
+            "fn safeDiv(a, b) => if b == 0 { Err(\"zero\") } else { Ok(a / b) }\n"
+            "fn calc() {\n"
+            "  defer say \"done\"\n"
+            "  let v = safeDiv(100, 4)?\n"
+            "  give Ok([n * v for n in 1..3])\n"
+            "}\n"
+            "let p = Point(3, 4).move(2, -1)\n"
+            "say p, \"->\", unwrap(calc())\n"
         }
     };
     return tpls;

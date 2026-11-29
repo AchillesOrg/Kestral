@@ -134,6 +134,12 @@ void collect_uses_in_stmts(const std::vector<StmtPtr>& stmts, std::vector<std::s
             collect_uses_in_expr(s_assign->value, out);
         } else if (auto* s_fn = dynamic_cast<FnStmt*>(stmt.get())) {
             collect_uses_in_stmts(s_fn->body, out);
+        } else if (auto* s_st = dynamic_cast<StructStmt*>(stmt.get())) {
+            for (const auto& m : s_st->methods) collect_uses_in_stmts(m->body, out);
+        } else if (auto* s_im = dynamic_cast<ImplStmt*>(stmt.get())) {
+            for (const auto& m : s_im->methods) collect_uses_in_stmts(m->body, out);
+        } else if (auto* s_df = dynamic_cast<DeferStmt*>(stmt.get())) {
+            collect_uses_in_stmts(s_df->body, out);
         } else if (auto* s_while = dynamic_cast<WhileStmt*>(stmt.get())) {
             collect_uses_in_expr(s_while->cond, out);
             collect_uses_in_stmts(s_while->body, out);

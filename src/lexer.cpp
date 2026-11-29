@@ -9,9 +9,10 @@ namespace kestral {
 
 static const std::unordered_set<std::string>& keywords_set() {
     static const std::unordered_set<std::string> kws = {
-        "let", "fn", "if", "else", "while", "for", "in", "loop", "times",
-        "stop", "skip", "give", "try", "catch", "fail", "match", "and",
-        "or", "not", "true", "false", "nothing", "say", "use"
+        "let", "const", "fn", "struct", "impl", "enum", "defer",
+        "if", "else", "while", "for", "in", "loop", "times",
+        "stop", "skip", "give", "try", "catch", "fail", "match",
+        "and", "or", "not", "true", "false", "nothing", "say", "use"
     };
     return kws;
 }
@@ -136,6 +137,7 @@ std::vector<Token> lex(const std::string& src, int line0, int col0) {
                     if (i + 1 < n) {
                         char e = src[i + 1];
                         if (e == 'n') { cur += '\n'; i += 2; continue; }
+                        if (e == 'r') { cur += '\r'; i += 2; continue; }
                         if (e == 't') { cur += '\t'; i += 2; continue; }
                         if (e == '\\') { cur += '\\'; i += 2; continue; }
                         if (e == '"') { cur += '"'; i += 2; continue; }
@@ -215,12 +217,23 @@ std::vector<Token> lex(const std::string& src, int line0, int col0) {
             continue;
         }
 
+        if (i + 2 < n && src[i] == '.' && src[i + 1] == '.' && src[i + 2] == '.') {
+            Token t;
+            t.type = TokType::Op;
+            t.sval = "...";
+            t.line = line;
+            t.col = cur_col(i);
+            out.push_back(std::move(t));
+            i += 3;
+            continue;
+        }
+
         if (i + 1 < n) {
             std::string two = src.substr(i, 2);
             if (two == "==" || two == "!=" || two == "<=" || two == ">=" ||
                 two == "+=" || two == "-=" || two == "*=" || two == "/=" ||
                 two == "%=" || two == ".." || two == "=>" || two == "|>" ||
-                two == "??" || two == "**") {
+                two == "??" || two == "?." || two == "**") {
                 Token t;
                 t.type = TokType::Op;
                 t.sval = std::move(two);
@@ -241,7 +254,7 @@ std::vector<Token> lex(const std::string& src, int line0, int col0) {
             syn_err("Kestral writes \"not\" instead of \"!\".", i);
         }
 
-        static const std::string one_char = "+-*/%<>=()[]{},.:";
+        static const std::string one_char = "+-*/%<>=()[]{},.:?";
         if (one_char.find(c) != std::string::npos) {
             Token t;
             t.type = TokType::Op;

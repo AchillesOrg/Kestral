@@ -529,7 +529,7 @@ std::string render_learn_workspace(const Lesson& lesson, NanaBuffer& buf,
                                          : (std::string(RED_CLR) + "✗ " + syn.second + RESET)) +
                               (buf.status.empty() ? "" : ("  │  " + buf.status));
     std::string footer_bar = std::string(DIM) +
-                             std::string(" ^T Tests  ^R Run  ^H Hint  ^B Brief  ^L Map  ^E Reset  ^X Exit ")
+                             std::string(" ^T Tests  ^R Run  ^G Hint  ^B Brief  ^L Map  ^E Reset  ^X Exit ")
                                  .substr(0, static_cast<std::size_t>(cols)) + RESET;
 
     if (cols >= 92) {
@@ -822,12 +822,12 @@ int run_learn(int lesson_num, bool list_only, bool reset,
                     continue;
                 }
                 if (me.row == rows_e) {
-                    std::string footer = std::string(" ^T Tests  ^R Run  ^H Hint  ^B Brief  ^L Map  ^E Reset  ^X Exit ")
+                    std::string footer = std::string(" ^T Tests  ^R Run  ^G Hint  ^B Brief  ^L Map  ^E Reset  ^X Exit ")
                                              .substr(0, static_cast<std::size_t>(cols_e));
                     std::string mapped = footer_shortcut_hit(footer, me.col, {
                         {"^T Tests", "\x14"},
                         {"^R Run", "\x12"},
-                        {"^H Hint", "\x08"},
+                        {"^G Hint", "\x07"},
                         {"^B Brief", "\x02"},
                         {"^L Map", "\x0c"},
                         {"^E Reset", "\x05"},
@@ -896,7 +896,7 @@ int run_learn(int lesson_num, bool list_only, bool reset,
                                      fs::current_path().string(), active_tty);
                 continue;
             }
-            if (k == "\x08") { // Ctrl+H
+            if (k == "\x07") { // Ctrl+G Hint
                 if (hint_idx < static_cast<int>(lesson.hints.size())) {
                     hint_idx++;
                     buf.status = "Hint " + std::to_string(hint_idx) + "/" + std::to_string(lesson.hints.size());
@@ -944,7 +944,7 @@ int run_learn(int lesson_num, bool list_only, bool reset,
             else if (k == "HOME") buf.move_home();
             else if (k == "END") buf.move_end();
             else if (k == "DELETE") buf.del();
-            else if (k == "\x7f") buf.backspace();
+            else if (k == "\x7f" || k == "\x08") buf.backspace();
             else if (k == "\r" || k == "\n") buf.insert_newline();
             else if (k == "\t") buf.insert_tab();
             else if (k.size() == 1 && static_cast<unsigned char>(k[0]) >= 32 && k[0] != 127) {
